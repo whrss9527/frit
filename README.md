@@ -156,7 +156,7 @@ CI 还会用一个示例 App 把 `release-app.yml` 从头到尾试运行一遍�
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+[MITNC-1.1](LICENSE)。
 
 ### 下游检查的源码与runner
 
