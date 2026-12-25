@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Frit 是 Pop、Meno、Stox、Proxi 共用的 Swift 库和发布流程，MIT 许可证。
+Frit 是 Pop、Meno、Stox、Proxi 共用的 Swift 库和发布流程，MITNC-1.1 许可证。
 
 ## 写法
 
