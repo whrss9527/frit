@@ -4,6 +4,8 @@ Frit 的版本号和发布说明。App 仓库在 `uses:` 里写的 `@` 后面可
 
 ## 未发布
 
+- FritSync 新增 SyncEngine、同基线多版本合并、旧目录迁移和备份。FritCore 允许 App 提供持续三方合并，拒绝显式空值和非正数的文档版本。现有 App 的同步方式保持不变。
+
 - FritCore 快捷键候选：公共模型、ANSI 键名、最低修饰键要求和 macOS 15 的 Option 限制；读取旧 Carbon 位、Meno 紧凑位和带 display 的旧设置。真实设置样本验收尚待确认。
 
 ## 0.7.0（2026-10-16）

@@ -9,11 +9,11 @@ Frit 是玻璃熔块，做玻璃之前先烧好的基础原料。这几个 App �
 | 部分 | 内容 | 状态 |
 | --- | --- | --- |
 | 发布流程 | 可复用的 GitHub Actions 工作流 `release-app.yml` 和 `scripts/release/` 里的脚本：从 CHANGELOG.md 定版本、打包、Developer ID 签名、苹果公证、钉票据、按芯片的精简包、校验和、草稿再公开的 Release，以及更新端到端测试用的假发布 | 可以用 |
-| `FritCore` | 只依赖 Foundation 的纯逻辑，Linux 上也能测试：版本比较、发布与附件解析、校验和、安装位置、双语更新说明和容错 JSON；0.6.0 增加[同步基础类型](docs/sync.md) | 可以用；同步 Engine 与 App 接入另验收 |
+| `FritCore` | 只依赖 Foundation 的纯逻辑，Linux 上也能测试：版本比较、发布与附件解析、校验和、安装位置、双语更新说明和容错 JSON；0.6.0 增加[同步基础类型](docs/sync.md) | 可以用，App 接入另验收 |
 | `FritUpdate` | macOS 一键更新核心及公共更新条/更新区、中英文语言覆盖、可选严格检查和保留旧包的原子替换 | 可以用 |
 | `FritUI` | 三种玻璃表面、原生/磨砂按钮、浮动面板与首击/编辑快捷键，见[使用说明](docs/ui.md) | 从 0.5.0 提供；各 App 接入单独验收 |
 | `FritSystem` | Shell、重启回滚和文件日志已提供；全局快捷键和录制控件、登录时启动、通知与权限待扩展 | 开发中 |
-| `FritSync` | 显式URL的后台协调读写与App合并回调；目的格式/占位/大小保护，见[同步说明](docs/sync.md) | 0.7.0候选；冲突版本、迁移、Engine及App接入仍待 |
+| `FritSync` | [文件同步](docs/sync.md)、多版本协调、旧目录迁移、备份与冲突选择 | 0.7.0 已发布文件层，当前分支增加 SyncEngine，App 接入另行验证 |
 
 模块按功能平铺，统一用 `Frit` 前缀。当前的 FritCore 支持 macOS 13 和 iOS 17，CI 在 Linux/macOS 跑测试，并用 `xcodebuild -destination generic/platform=iOS` 编译验证。后续只在 macOS 上有意义的模块（一键更新、全局快捷键这些）将隔离平台实现。
 
