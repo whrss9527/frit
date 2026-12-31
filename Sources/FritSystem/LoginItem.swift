@@ -1,55 +1,57 @@
+#if os(macOS)
 import Foundation
 import ServiceManagement
 
-/// Login item management: Meno base with Proxi `reregister()`.
-///
-/// Uses `SMAppService` (macOS 13+). Apps call `set(true)` in their preferences
-/// and `reregister()` after the bundle has been moved or renamed.
+/// 登录项和通知中心都要求进程来自具有标识的应用包。
+enum ApplicationBundle {
+    static func isAvailable(url: URL, identifier: String?) -> Bool {
+        url.isFileURL && url.pathExtension.lowercased() == "app" && identifier?.isEmpty == false
+    }
+}
+
 public enum LoginItem {
-    /// Whether the app is currently registered to launch at login.
+    public static var isAvailable: Bool {
+        ApplicationBundle.isAvailable(url: Bundle.main.bundleURL, identifier: Bundle.main.bundleIdentifier)
+    }
+
     public static var isEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
+        isAvailable && SMAppService.mainApp.status == .enabled
     }
 
-    /// Whether the login item is registered but requires the user to approve
-    /// it in System Settings → General → Login Items.
+    /// 已登记但需要用户在「系统设置 → 通用 → 登录项」里批准。
     public static var requiresApproval: Bool {
-        if #available(macOS 14.0, *) {
-            return SMAppService.mainApp.status == .requiresApproval
-        }
-        return false
+        isAvailable && SMAppService.mainApp.status == .requiresApproval
     }
 
-    /// Registers or unregisters the app as a login item.
-    /// - Returns: An error description, or `nil` on success.
+    /// 申请登记后仍可能等待批准，调用方应重新读取 requiresApproval。
+    public static func set(_ enabled: Bool) throws {
+        guard isAvailable else { throw CocoaError(.featureUnsupported) }
+        let service = SMAppService.mainApp
+        let status = service.status
+        if enabled {
+            guard status != .enabled, status != .requiresApproval else { return }
+            try service.register()
+        } else if status == .enabled || status == .requiresApproval {
+            try service.unregister()
+        }
+    }
+
+    /// 改名或移动 App 后重新登记。只应在移动前已开启登录项时调用，旧路径可能已失效。
     @discardableResult
-    public static func set(_ enabled: Bool) -> String? {
+    public static func reregister() -> Bool {
+        guard isAvailable else { return false }
+        let service = SMAppService.mainApp
+        try? service.unregister()
         do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-            return nil
+            try service.register()
+            return true
         } catch {
-            return error.localizedDescription
+            return false
         }
     }
 
-    /// Re-registers after the app has been relocated or renamed so that the
-    /// login item points to the new path. Does nothing on failure.
-    public static func reregister() {
-        try? SMAppService.mainApp.unregister()
-        do {
-            try SMAppService.mainApp.register()
-        } catch {
-            // The user can re-enable the setting manually.
-        }
-    }
-
-    /// Opens System Settings to the Login Items pane so the user can review
-    /// or approve the login item.
     public static func openSystemSettings() {
         SMAppService.openSystemSettingsLoginItems()
     }
 }
+#endif

@@ -1,106 +1,81 @@
-import UserNotifications
+#if os(macOS)
+import Foundation
+@preconcurrency import UserNotifications
 
-/// System notification delivery with parameterised categories.
-///
-/// Proxi-shaped: the notifier owns `UNUserNotificationCenter` delegation,
-/// requests authorization lazily on first use, and delivers the route string
-/// back through `onOpen`. Each app registers its own notification categories
-/// (e.g. an "Install Update" action) via `registerCategories(_:)`.
-public final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    private let available: Bool
-    private var authorized = false
+/// 由应用持有一个实例。启动时登记分类和代理，以便重启后仍能接收旧通知的点击。
+/// 从命令行运行时不访问要求应用包的系统通知中心。
+@MainActor
+public final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+    private let center: UNUserNotificationCenter?
+    private var authorization: Task<Bool, Never>?
 
-    /// Called when the user taps the notification body. The parameter is the
-    /// `route` string that was passed to `show(title:body:route:category:)`.
-    public var onOpen: (@Sendable (String?) -> Void)?
-    /// Called when the user taps a custom action button on the notification.
-    /// The parameter is the action identifier (e.g. "install-update").
-    public var onAction: (@Sendable (String, String?) -> Void)?
+    /// 点击通知正文时返回应用传入的路由，点击自定义按钮时同时返回按钮标识。
+    public var onOpen: ((String?) -> Void)?
+    public var onAction: ((String, String?) -> Void)?
 
-    /// Creates a notifier. Set `bundleIdentifier` to `nil` when the process
-    /// is not bundled (e.g. running from the command line); notifications are
-    /// silently no-ops in that case.
-    public init(bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
-        available = bundleIdentifier != nil
+    public init(categories: [UNNotificationCategory] = [], bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
+        let available = ApplicationBundle.isAvailable(url: Bundle.main.bundleURL, identifier: bundleIdentifier)
+        center = available ? UNUserNotificationCenter.current() : nil
         super.init()
-        if available {
-            UNUserNotificationCenter.current().delegate = self
+        center?.delegate = self
+        if !categories.isEmpty { registerCategories(categories) }
+    }
+
+    public func registerCategories(_ categories: [UNNotificationCategory]) {
+        center?.setNotificationCategories(Set(categories))
+    }
+
+    /// 并发到达的通知共享一次授权请求。拒绝或请求出错后，允许下次重新检查系统设置。
+    public func requestAuthorization() {
+        guard let center, authorization == nil else { return }
+        authorization = Task { [weak self] in
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+            if !granted { self?.authorization = nil }
+            return granted
         }
     }
 
-    /// Registers notification categories before the first notification is
-    /// shown. Call once at startup so that tapping an old notification
-    /// delivered before a relaunch still works.
-    public func registerCategories(_ categories: [UNNotificationCategory]) {
-        guard available else { return }
-        UNUserNotificationCenter.current().setNotificationCategories(Set(categories))
-    }
-
-    // MARK: - Authorization
-
-    /// Requests alert + sound authorization. Safe to call multiple times;
-    /// the system prompt only appears the first time.
-    public func requestAuthorization() {
-        guard available, !authorized else { return }
-        authorized = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
-
-    // MARK: - Delivering
-
-    /// Shows a notification immediately. Authorization is requested
-    /// automatically on the first call.
-    ///
-    /// - Parameters:
-    ///   - category: The category identifier, which must match a category
-    ///     previously registered via `registerCategories(_:)`.
-    ///   - route: An opaque string the app can inspect when the user opens
-    ///     the notification, for example a settings page key.
-    public func show(title: String,
-                     body: String,
-                     route: String? = nil,
-                     category: String? = nil) {
-        guard available else { return }
+    /// 同一个 identifier 可更新先前的通知。首次发送会等授权结果，避免提示期间丢失通知。
+    public func show(title: String, body: String, route: String? = nil,
+                     category: String? = nil, identifier: String = UUID().uuidString) {
+        guard let center else { return }
         requestAuthorization()
+        guard let authorization else { return }
+        let request = Self.makeRequest(title: title, body: body, route: route, category: category, identifier: identifier)
+        Task {
+            guard await authorization.value else { return }
+            try? await center.add(request)
+        }
+    }
+
+    static func makeRequest(title: String, body: String, route: String?, category: String?, identifier: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        if let route {
-            content.userInfo = ["route": route]
-        }
-        if let category {
-            content.categoryIdentifier = category
-        }
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request) { _ in }
+        if let route { content.userInfo = ["route": route] }
+        if let category { content.categoryIdentifier = category }
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
 
-    // MARK: - UNUserNotificationCenterDelegate
-
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        completionHandler([.banner, .list])
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 
-    public func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        let action = response.actionIdentifier
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
         let route = response.notification.request.content.userInfo["route"] as? String
+        await handle(action: response.actionIdentifier, route: route)
+    }
+
+    func handle(action: String, route: String?) {
         if action == UNNotificationDefaultActionIdentifier {
             onOpen?(route)
         } else if action != UNNotificationDismissActionIdentifier {
             onAction?(action, route)
         }
-        completionHandler()
     }
 }
+#endif

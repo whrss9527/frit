@@ -1,55 +1,35 @@
+#if os(macOS)
 import AppKit
 @preconcurrency import ApplicationServices
+import Combine
 import CoreGraphics
+import Security
 
-/// Tracks and requests the privacy permissions an app depends on.
-///
-/// Meno base + Pop `revealApp`. Accessibility is the primary permission;
-/// Screen Recording is optional. Polling is adaptive: 1 s while
-/// Accessibility is missing so that the grant takes effect immediately,
-/// 10 s once granted.
-///
-/// In a sandboxed app the system permission prompt does not appear
-/// automatically; use `revealApp()` so the user can drag the app into
-/// the Accessibility list.
+/// 跟踪辅助功能和屏幕录制权限。沙盒版可用 open 和 revealApp 引导用户手动授权。
 @MainActor
 public final class PermissionCenter: ObservableObject {
     @Published public private(set) var accessibility: Bool
     @Published public private(set) var screenRecording: Bool
-    /// Set once Screen Recording was granted while the app was running;
-    /// macOS applies it only after a relaunch.
     @Published public private(set) var screenRecordingNeedsRelaunch = false
-    /// Whether Accessibility was granted at some point before. After an
-    /// update, the System Settings entry may still be on but belong to
-    /// the previous build.
     @Published public private(set) var accessibilityWasGranted: Bool
 
     private var pollTask: Task<Void, Never>?
-    private var activeObserver: NSObjectProtocol?
+    private var activation: AnyCancellable?
     private let grantedAtLaunch: Bool
     private let isSandboxed: Bool
     private let accessibilityWasGrantedKey: String
 
-    /// Called immediately after `accessibility` flips from `false` to `true`.
+    /// 仅在辅助功能从未授权变为已授权时调用。
     public var onAccessibilityGranted: (() -> Void)?
 
-    /// Whether Screen Recording captures work right now (granted and not
-    /// pending a relaunch).
-    public var canCapture: Bool {
-        screenRecording && !screenRecordingNeedsRelaunch
-    }
+    /// 运行期间首次获得屏幕录制权限后，重启程序才能可靠截图。
+    public var needsRelaunch: Bool { screenRecordingNeedsRelaunch }
+    public var canCapture: Bool { screenRecording && !needsRelaunch }
 
-    /// Accessibility was granted before but the current build is no longer
-    /// trusted — typically after an update.
-    public var needsAccessibilityAgain: Bool {
-        !accessibility && accessibilityWasGranted
-    }
+    /// 以前授权过，但当前构建未获信任，例如更新后系统设置里仍保留旧签名的条目。
+    public var needsAccessibilityAgain: Bool { !accessibility && accessibilityWasGranted }
 
-    /// - Parameters:
-    ///   - accessibilityWasGrantedKey: `UserDefaults` key that persists
-    ///     whether the permission was ever granted.
-    ///   - isSandboxed: If `true`, the system permission prompt is skipped
-    ///     and `revealApp()` is recommended instead.
+    /// 已有应用可沿用自己的 UserDefaults 键。isSandboxed 也可用于主动禁用提示。
     public init(
         accessibility: Bool? = nil,
         screenRecording: Bool? = nil,
@@ -63,118 +43,94 @@ public final class PermissionCenter: ObservableObject {
         grantedAtLaunch = capture
         self.accessibilityWasGranted = accessibilityWasGranted
             ?? UserDefaults.standard.bool(forKey: accessibilityWasGrantedKey)
-        self.isSandboxed = isSandboxed
+        self.isSandboxed = isSandboxed || Self.sandboxEnabled
         self.accessibilityWasGrantedKey = accessibilityWasGrantedKey
     }
 
-    // MARK: - Monitoring
+    private static var sandboxEnabled: Bool {
+        if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil { return true }
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return SecTaskCopyValueForEntitlement(task, "com.apple.security.app-sandbox" as CFString, nil) as? Bool == true
+    }
 
-    /// Starts adaptive polling and an active-app observer. Safe to call
-    /// multiple times.
+    deinit { pollTask?.cancel() }
+
+    /// 等待授权时快速检查，授权后降低频率，程序回到前台时立即刷新。
     public func startMonitoring() {
-        pollTask?.cancel()
+        guard pollTask == nil else { return }
+        activation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                self.refresh()
-                let seconds: UInt64 = self.accessibility ? 10 : 1
-                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000 + 500_000_000)
-            }
-        }
-        if activeObserver == nil {
-            activeObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.refresh()
-                }
+                // 休眠期间不保留中心，否则持有任务的中心无法释放。
+                self?.refresh()
+                guard let interval = self?.pollInterval else { return }
+                do { try await Task.sleep(for: interval, tolerance: .milliseconds(500)) }
+                catch { return }
             }
         }
     }
 
-    /// Queries the current permission state. Called automatically by the
-    /// polling loop; call directly after a user-facing permission action.
+    public func stopMonitoring() {
+        pollTask?.cancel()
+        pollTask = nil
+        activation = nil
+    }
+
+    var pollInterval: Duration { accessibility ? .seconds(10) : .seconds(1) }
+
     public func refresh() {
-        let trusted = AXIsProcessTrusted()
-        if trusted != accessibility {
-            accessibility = trusted
-            if trusted { onAccessibilityGranted?() }
-        }
+        update(trusted: AXIsProcessTrusted(), capture: CGPreflightScreenCaptureAccess())
+    }
+
+    func update(trusted: Bool, capture: Bool) {
+        let newlyTrusted = trusted && !accessibility
+        if trusted != accessibility { accessibility = trusted }
         if trusted, !accessibilityWasGranted {
             accessibilityWasGranted = true
             UserDefaults.standard.set(true, forKey: accessibilityWasGrantedKey)
         }
-        let capture = CGPreflightScreenCaptureAccess()
-        if capture != screenRecording {
-            screenRecording = capture
-        }
-        let needsRelaunch = capture && !grantedAtLaunch
-        if needsRelaunch != screenRecordingNeedsRelaunch {
-            screenRecordingNeedsRelaunch = needsRelaunch
-        }
+        if capture != screenRecording { screenRecording = capture }
+        let relaunch = capture && !grantedAtLaunch
+        if relaunch != screenRecordingNeedsRelaunch { screenRecordingNeedsRelaunch = relaunch }
+        if newlyTrusted { onAccessibilityGranted?() }
     }
 
-    // MARK: - Actions
-
-    /// Shows the system Accessibility permission prompt.
-    /// In a sandboxed app this prompt does not appear; direct the user to
-    /// drag the app into the list instead.
-    public func requestAccessibility() {
-        guard !isSandboxed else { return }
+    public func requestAccessibility(promptAllowed: Bool = true) {
+        guard promptAllowed, !isSandboxed else { return }
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        if !AXIsProcessTrustedWithOptions(options) {
-            open(.accessibility)
-        }
+        if !AXIsProcessTrustedWithOptions(options) { open(.accessibility) }
     }
 
-    /// Shows the system Screen Recording permission prompt.
-    public func requestScreenRecording() {
-        if !CGRequestScreenCaptureAccess() {
-            open(.screenRecording)
-        }
+    public func requestScreenRecording(promptAllowed: Bool = true) {
+        guard promptAllowed, !isSandboxed else { return }
+        if !CGRequestScreenCaptureAccess() { open(.screenRecording) }
     }
 
-    /// Removes the app from the Accessibility list via `tccutil` and
-    /// re-prompts, so macOS registers the current build.
-    /// Returns whether the entry was removed.
+    /// 仅重置当前应用的辅助功能记录。重置失败或调用被取消时不继续弹窗。
     @discardableResult
     public func resetAccessibility() async -> Bool {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
-        let removed = await Self.run("/usr/bin/tccutil", arguments: ["reset", "Accessibility", bundleID])
-        requestAccessibility()
-        return removed
+        guard !isSandboxed, let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty,
+              let result = try? await Shell.run("/usr/bin/tccutil", ["reset", "Accessibility", bundleID], timeout: 10),
+              result.succeeded else { return false }
+        if !Task.isCancelled { requestAccessibility() }
+        return true
     }
 
-    /// Opens the app's location in Finder so the user can drag it into the
-    /// Accessibility list (useful for sandboxed / App Store builds).
+    /// 在访达中选中程序，用户可把它拖到辅助功能列表。
     public func revealApp() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
-    // MARK: - Private
-
-    private static func run(_ path: String, arguments: [String]) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: path)
-                process.arguments = arguments
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    continuation.resume(returning: process.terminationStatus == 0)
-                } catch {
-                    continuation.resume(returning: false)
-                }
-            }
-        }
+    public enum Pane {
+        case accessibility
+        case screenRecording
     }
 
-    private func open(_ pane: Pane) {
+    public func open(_ pane: Pane) {
         let anchor: String
         switch pane {
         case .accessibility: anchor = "Privacy_Accessibility"
@@ -184,9 +140,5 @@ public final class PermissionCenter: ObservableObject {
             NSWorkspace.shared.open(url)
         }
     }
-
-    private enum Pane {
-        case accessibility
-        case screenRecording
-    }
 }
+#endif
