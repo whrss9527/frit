@@ -6,10 +6,14 @@ public protocol SyncContent: Codable, Equatable, Sendable {
     static var contentKey: String { get }
     var isEmptyForSync: Bool { get }
     func merging(cloud: Self) -> Self
+
+    /// 本机和云端相对同一基线都有变化时由 App 合并。返回 nil 保留两份数据，交给用户选择。
+    func reconcile(remote: Self, base: Self) -> Self?
 }
 
 public extension SyncContent {
     static var contentKey: String { "content" }
+    func reconcile(remote: Self, base: Self) -> Self? { nil }
 }
 
 public enum SyncDocumentError: Error, Equatable, Sendable {
@@ -80,7 +84,11 @@ public struct SyncDocument<Content: SyncContent>: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
         // 没有版本头的旧文件是 format1，不随当前支持版本升级而改义。
-        format = try container.decodeIfPresent(Int.self, forKey: Key("format")) ?? 1
+        let version = Key("format")
+        format = container.contains(version) ? try container.decode(Int.self, forKey: version) : 1
+        guard format > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: version, in: container, debugDescription: "同步格式版本必须是正整数")
+        }
         guard format <= Content.format else { throw SyncDocumentError.newerFormat(format) }
         updatedAt = try container.decodeIfPresent(Date.self, forKey: Key("updatedAt")) ?? .distantPast
         device = try container.decodeIfPresent(String.self, forKey: Key("device"))
@@ -89,6 +97,9 @@ public struct SyncDocument<Content: SyncContent>: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
+        guard format > 0 else {
+            throw EncodingError.invalidValue(format, .init(codingPath: encoder.codingPath, debugDescription: "同步格式版本必须是正整数"))
+        }
         guard format <= Content.format else { throw SyncDocumentError.newerFormat(format) }
         let key = try Self.payloadKey()
         var container = encoder.container(keyedBy: Key.self)

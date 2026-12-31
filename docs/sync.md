@@ -1,6 +1,8 @@
-# 同步基础类型（第一阶段）
+# 文件同步
 
-0.6.0 的新增内容仅在 FritCore，依赖 Foundation，可在 Linux 测试。没有创建文件、读账号、修改 entitlement、启动监听或同步 App 数据。FritSync 的文件协调、Engine、冲突清理、退出提交和各 App 迁移仍未交付。
+## 文档与位置（0.6.0）
+
+FritCore 只依赖 Foundation。构造文档和解析位置都不会触发读写或查询账号。
 
 App 的内容类型实现 `FritCore.SyncContent`：`static format` 是支持的格式上限，`isEmptyForSync` 决定首次开启是否需要选择，`merging(cloud:)` 保留 App 自己的首次字段合并。`static contentKey` 默认 `content`；Proxi 的适配类型提供 `config` 即可保留原文件外形，不使用可变泛型静态全局键。静态 `format` 可以与内容已有的实例 `format` 字段共存。
 
@@ -10,7 +12,7 @@ let bytes = try document.encoded()
 let restored = try SyncDocument<MyContent>.decode(bytes, unknownDevice: localizedUnknownDevice)
 ```
 
-文档包含 `format/updatedAt/device` 和指定的内容键。外层未来格式先于日期/内容解码检查，直接 Codable 入口也不能绕过；编码时同样拒绝未来格式。缺失版本头固定当旧 format1，缺失日期是 `Date.distantPast`，缺失设备名使用调用者的 `unknownDevice`（默认空字符串）。标准方法保持旧 ISO8601 和稳定键排序，每次创建独立的编解码器。
+文档包含 `format/updatedAt/device` 和指定的内容键。外层未来格式先于日期/内容解码检查，直接 Codable 入口也不能绕过；编码时同样拒绝未来格式。缺失版本头固定当旧 format1，显式 null、零和负数报错，缺失日期是 `Date.distantPast`，缺失设备名使用调用者的 `unknownDevice`（默认空字符串）。标准方法保持旧 ISO8601 和稳定键排序，每次创建独立的编解码器。
 
 Core 只知道外层格式。内层 `config.format`、未知字段/项目往返、业务模型的迁移与有效性必须由 Content 自己的解码适配保留；不能把默认 Codable 模型当成真实 App 的兼容迁移。测试中的 content/config 模型是合成夹具，不是用户导出。
 
@@ -18,14 +20,12 @@ Core 只知道外层格式。内层 `config.format`、未知字段/项目往返�
 
 `SyncLocation.resolve(override:containerRoot:driveRoot:driveFolder:containerSubfolder:)` 保留覆盖目录、已解析容器、云盘的优先级。有容器权限但容器暂不可用时，调用者传 `driveRoot:nil`，不能悄悄写进第二处。文件夹/文件名拒绝绝对路径、空组件、`.`/`..` 和 NUL，根目录只接收 file URL；函数不判断位置是否真实可用。`fileURL(named:)` 默认 `sync.json`，Proxi 可用 `config.json`。
 
-下一阶段必须保留 Stox 已上线的同一基线下多版本三方合并、会话/操作代际与写中继续编辑；Proxi 保留双层格式检查、旧目录占位保护。只有完成这些及实际文件协调、假云目录测试后才接入 App，真实 iCloud 会话验收另计。
-
 来源：`stox@5e54ee1` 的 `Sources/StoxCore/Sync.swift` 与 `SyncLocation.swift`；config 键对照 Proxi 既有 `SyncedConfig`。业务模型、未知项目、合并字段和本地化留在 App。
 
 
-## 最小文件层（0.7.0候选）
+## 直接读写（0.7.0 起）
 
-独立`FritSync`产品在macOS/iOS提供`CloudFile<Content>`，显式传入file URL、最大文档字节数（默认8MiB）、未知设备文本。不查询账号/entitlement/容器，也不替App决定位置；Linux为空模块，不能把Linux编译当实际文件协调验收。
+`FritSync` 的 `CloudFile<Content>` 接受文件 URL、最大文档字节数（默认 8 MiB）和未知设备文本。macOS 与 iOS 用系统文件协调。Linux 的临时目录测试只使用协作式父目录锁，无法模拟真实 iCloud。
 
 ```swift
 let file = try CloudFile<MyContent>(at: fileURL)
@@ -38,6 +38,42 @@ let saved = try await file.update(proposed, base: lastSynced) { base, proposed, 
 
 每实例独立串行Dispatch队列等待NSFileCoordinator，Swift协作线程/MainActor只等continuation；reconcile是后台同步Sendable回调，只处理值，不访问MainActor上的App状态。`read`只在不存在时返回nil；占位、格式、解码与协调错误继续抛出。`update`必须提供合并函数，在协调区内重新读当前文档、检查外层及Content自己的内层格式、执行合并、以相同Content解码器重新验证编码输出并原子写入；不会默认为“最新文档胜出”。有旧式`.文件名.icloud`或系统未下载状态时申请下载并报告notDownloaded，不能当不存在写入。读取至多上限+1字节用于拒绝过大输入；输出超过上限也不落盘。
 
-调用前已取消不入队；一旦接纳，操作不因Task取消而提前返回，也不声称文件副作用被撤销。协调IO/系统调度没有墙钟截止。未来Engine仍须另行实现会话/操作代际与真实提交边界，不能将这个文件层当作disable之后不会写入的完整保证。
+普通 `update` 不枚举冲突版本。调用前已取消的操作不入队，已接纳的操作等实际 IO 完成。多版本同步请用下方的引擎或 `reconcileVersions`。
 
-本阶段不枚举、清理或标记NSFileVersion，不做旧目录迁移、监听、Engine或App替换；未经冲突和会话阶段验收不能迁入现有App。测试只在普通临时目录实际协调，不等于真实iCloud、容器、跨设备或用户数据兼容验收。来源为stox@5e54ee1的CloudFile协调合并，补充目的文档、占位、有限读取与后台执行保护。
+## SyncEngine（未发布）
+
+App 在主执行器上持有每个文档的引擎，提供本机快照、应用远端内容和保存开关的回调。以下示例沿用上面的 `MyContent`，假设 App 的 `store` 持有能独立保存的设置和开关。
+
+```swift
+import FritCore
+import FritSync
+
+let config = SyncConfiguration<MyContent>(
+    fileName: "config.json", driveFolderName: "Proxi",
+    legacyDriveFolders: ["ProxySwitch"], environmentPrefix: "PROXI"
+)
+let engine = SyncEngine(configuration: config,
+    current: { store.content },
+    applyRemote: { store.content = $0 },
+    onEnabledChanged: { store.syncEnabled = $0 })
+await engine.start(enabled: store.syncEnabled)
+```
+
+- 首次开启调用 `await engine.enable()`。远端内容不同且非空时展示 `pending`。确认后调用 `await engine.resolve(.useCloud)`、`.useLocal` 或 `.merge`，取消调用 `cancelEnable()`。任一侧在等待时改变，都要重新核对待选内容。
+- 本机改动调用 `localChanged()`，连续修改合并为一次延迟 1 秒的同步。面板打开调用 `panelWillOpen()`，手动刷新调用 `await syncNow()`。目录监听配合 30 秒轮询。App 退出前等 `await engine.flushBeforeQuit()` 返回，若为 false，保留本机改动并提示用户。文件协调可能等待，不能在主线程阻塞等待任务。
+- `disable()` 清除该文档基线并取消尚未提交的操作。已经开始的原子写入无法撤销，旧会话的结果不会更新新会话。重新开启需要再次核对文件。恢复已启用的会话时，即使没有历史基线，云端文件缺失也会暂停同步，防止自动重建已删除的文件。恢复原文件或确认要用本机副本后关闭再开启。
+- `try engine.backupData()` 导出当前文档，`try engine.importBackup(data, replace: false)` 按 App 的合并规则导入。传 true 表示替换。若已从其他入口验证过类型，可直接传内容值。编码再解码必须保留整个内容，例如旧 ISO8601 策略只能保留整秒，内容含高精度时间时需要 App 提供无损编码。
+
+### 位置与基线
+
+测试时把 `PROXI_SYNC_DIR` 设为独立目录的绝对路径。覆盖目录跳过真实容器、云盘和旧目录迁移。只在有相应授权时配置 `containerIdentifier`，容器不可用时不会回退到云盘。没有容器的 macOS App 可用云盘目录。iOS 需提供容器或自选位置。
+
+仅在用户主动开启云盘同步时，从旧目录复制时间更新的文档并保留源文件。占位、未解决的版本、损坏或过新的格式都会阻止覆盖。默认按位置和文件名隔离 UserDefaults 基线。若用自定义 `defaultsKeyPrefix` 接续旧设置，需要保证不同文档的前缀唯一、旧基线能按 Content 的普通 JSON 解码。
+
+### 三层冲突处理
+
+1. 文件层在一次写协调里重读当前文档，收集未解决的 `NSFileVersion`。相同内容可取最新。内容不同时，由 App 配置 `resolveVersions` 接收同一基线和全部文档，当前文件若存在则排在末尾。没有策略或策略抛错时保留全部版本。提交前复查文件和版本集合，成功后只清理参与本次合并的版本。
+2. 文档层用持久化的 `lastSynced` 区分本机修改、云端修改和双向修改。双向修改调用 `reconcile(remote:base:)`，返回 nil 时保留双方并等待用户确认。写入期间又有编辑时，以写入前的本机快照作基线再次核对。
+3. 字段层由 App 实现。用户选择合并时使用 `merging(cloud:)`。版本和内容合并回调在后台同步执行，只能处理传入的值，不要读取主线程 UI。
+
+引擎移植参考 Stox 的 SyncManager、CloudFile 与 Proxi 的 CloudSync、CloudFile 和 RenameTests。测试覆盖普通临时目录与注入版本。各 App 的接入、签名权限、真实 iCloud 跨设备冲突和旧版用户文件仍需分开验证。
