@@ -15,6 +15,8 @@ public enum KeyboardLayout {
             return KeyCodeNames.name(for: keyCode)
         }
         let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
+        // property 和 bytes 都是借用的指针，译完键名之前须保留输入源和布局数据。
+        defer { withExtendedLifetime((source, data)) {} }
         guard let bytes = CFDataGetBytePtr(data) else {
             return KeyCodeNames.name(for: keyCode)
         }

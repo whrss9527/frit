@@ -2,6 +2,25 @@ import XCTest
 @testable import FritCore
 
 final class ShortcutInputTests: XCTestCase {
+    func testRecordingIgnoresOtherWindowsAndDoesNotKeepTheOwnerAlive() {
+        weak var owner: NSObject?
+        let recording: ShortcutWindow<NSObject>
+        do {
+            let settings = NSObject(), editor = NSObject()
+            owner = settings
+            recording = ShortcutWindow(settings)
+            XCTAssertTrue(recording.matches(settings))
+            XCTAssertFalse(recording.matches(editor))
+            XCTAssertTrue(recording.accepts(eventWindow: settings, keyWindow: settings))
+            XCTAssertFalse(recording.accepts(eventWindow: editor, keyWindow: settings))
+            XCTAssertFalse(recording.accepts(eventWindow: settings, keyWindow: editor))
+            XCTAssertFalse(recording.accepts(eventWindow: editor, keyWindow: editor))
+            XCTAssertFalse(recording.accepts(eventWindow: nil, keyWindow: settings))
+        }
+        XCTAssertNil(owner)
+        XCTAssertFalse(recording.accepts(eventWindow: nil, keyWindow: nil))
+    }
+
     func testOnlyUnmodifiedEscapeAndDeleteAreCommands() {
         for code: UInt32 in [0x35, 0x33, 0x75] {
             let bare = KeyCombo(keyCode: code, modifiers: [])

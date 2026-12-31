@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import FritCore
 import SwiftUI
 
@@ -38,7 +39,8 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
     @ObservedObject private var coordinator: Coordinator
 
     @State private var id = UUID()
-    @State private var isRecording = false
+    @State private var recordingWindow: ShortcutWindow<NSWindow>?
+    private var isRecording: Bool { recordingWindow != nil }
     @State private var monitor: Any?
     @State private var problem: KeyCombo.Problem?
 
@@ -92,6 +94,10 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             stop()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.willCloseNotification))) { note in
+            if recordingWindow?.matches(note.object as? NSWindow) == true { stop() }
+        }
     }
 
     // 录入器跟随宿主的本地化资源，允许 App 覆盖界面语言。
@@ -143,14 +149,18 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
     }
 
     private func start() {
-        guard !isRecording else { return }
+        guard !isRecording, let window = NSApp.keyWindow else { return }
         coordinator.beginRecording(id)
-        isRecording = true
+        recordingWindow = ShortcutWindow(window)
         problem = nil
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             MainActor.assumeIsolated {
                 // onChange 尚未移除旧监听器时，把事件交还给当前录入器。
-                guard isRecording, coordinator.activeRecorderID == id else { return event }
+                guard let recordingWindow, coordinator.activeRecorderID == id else { return event }
+                guard recordingWindow.accepts(eventWindow: event.window, keyWindow: NSApp.keyWindow) else {
+                    stop()
+                    return event
+                }
                 if !event.isARepeat { handle(event) }
                 return nil
             }
@@ -162,7 +172,7 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         guard isRecording else { return }
-        isRecording = false
+        recordingWindow = nil
         problem = nil
         coordinator.endRecording(id)
     }
