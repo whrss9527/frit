@@ -1,75 +1,41 @@
+#if os(macOS)
 import AppKit
 import FritCore
 import SwiftUI
 
-// MARK: - Coordinator protocol
-
-/// The app-side coordinator that the shortcut recorder needs.
-///
-/// Implement this protocol on an `ObservableObject` that owns the app's
-/// hot keys and pass it as `coordinator` to `ShortcutRecorder`.
+/// 同一 App 的所有录入器共用一个协调器。activeRecorderID 变化时需发布更新。
 @MainActor
-public protocol ShortcutRecording: AnyObject {
-    /// An opaque identifier for the currently-recording shortcut recorder,
-    /// or `nil` when no recorder is active. The app must publish change
-    /// notifications so that a second recorder opened while one is already
-    /// recording can stop itself.
+public protocol ShortcutRecording: ObservableObject {
     var activeRecorderID: UUID? { get set }
-
-    /// The major version of the running OS, used to validate modifier
-    /// requirements.
     var osMajorVersion: Int { get }
-
-    /// Temporarily unregister all of the app's own shortcuts so they can
-    /// be re-recorded.
     func suspendHotkeys()
-
-    /// Re-register all of the app's shortcuts after recording stops.
     func restoreHotkeys()
-
-    /// Returns `true` when `combo` conflicts with another shortcut already
-    /// registered by this app.
     func isHotkeyInConflict(_ combo: KeyCombo) -> Bool
-
-    /// Returns `true` when `combo` was previously refused by macOS (another
-    /// app owns it).
     func isHotkeyRefused(_ combo: KeyCombo) -> Bool
-
-    /// Called when a new shortcut is recorded. The implementation should
-    /// persist it and re-register.
     func didRecord(_ combo: KeyCombo?)
 }
 
-// MARK: - View
+extension ShortcutRecording {
+    /// 快速切换两个录入器时只暂停一次。旧监听器停止时不能恢复新会话的快捷键。
+    func beginRecording(_ id: UUID) {
+        if activeRecorderID == nil { suspendHotkeys() }
+        activeRecorderID = id
+    }
 
-/// Records a global keyboard shortcut in a SwiftUI button.
-///
-/// While recording, the app's own shortcuts are suspended so that pressing
-/// an already-registered shortcut can be re-captured. Recording stops when
-/// the app resigns active status or another recorder starts.
-///
-/// Usage:
-/// ```swift
-/// ShortcutRecorder(
-///     combo: $settings.shortcut,
-///     minimum: .commandOptionOrControl,
-///     purpose: "Toggle proxy",
-///     coordinator: appModel
-/// )
-/// ```
+    func endRecording(_ id: UUID) {
+        guard activeRecorderID == id else { return }
+        activeRecorderID = nil
+        restoreHotkeys()
+    }
+}
+
+/// 键位要求由 App 决定，辅助功能名称可带上用途。
+@MainActor
 public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
-    @Binding var combo: KeyCombo?
-
-    /// The minimum modifier keys that must be held. Proxi uses
-    /// `.commandOrControl`; Pop allows `.any`; Stox and Meno use
-    /// `.commandOptionOrControl`.
+    @Binding private var combo: KeyCombo?
     public var minimum: ModifierRequirement
-
-    /// A short description of what the shortcut does, exposed to VoiceOver.
     public var purpose: String?
-
-    /// The app-side coordinator.
-    @ObservedObject var coordinator: Coordinator
+    @ObservedObject private var coordinator: Coordinator
 
     @State private var id = UUID()
     @State private var isRecording = false
@@ -99,7 +65,7 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
                     .foregroundStyle(labelColor)
             }
             .buttonStyle(.borderedProminent)
-            .tint(isRecording ? .accentColor : .secondary)
+            .tint(isRecording ? Color.accentColor : Color.secondary)
             .help(helpText)
             .accessibilityLabel(purpose.map { Text("Shortcut for \($0)") } ?? Text("Shortcut"))
             .accessibilityValue(Text(verbatim: label))
@@ -113,12 +79,12 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(Text("Remove shortcut"))
-                .accessibilityLabel(Text("Remove shortcut"))
+                .help(Text(verbatim: prompt("Remove shortcut")))
+                .accessibilityLabel(Text(verbatim: prompt("Remove shortcut")))
             }
         }
         .onDisappear(perform: stop)
-        .onChange(of: coordinator.activeRecorderID) {
+        .onChange(of: coordinator.activeRecorderID) { _ in
             if isRecording, coordinator.activeRecorderID != id {
                 stop()
             }
@@ -128,23 +94,26 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
         }
     }
 
-    // MARK: - Label & feedback
+    // 录入器跟随宿主的本地化资源，允许 App 覆盖界面语言。
+    private func prompt(_ key: String.LocalizationValue) -> String {
+        String(localized: key, bundle: FritLocalization.overriddenBundle(in: .main) ?? .main)
+    }
 
     private var label: String {
         if isRecording {
             switch problem {
             case .needsModifier:
-                return String(localized: "Add ⌘, ⌥ or ⌃", bundle: .module, comment: "Shortcut recorder prompt")
+                return minimum == .any ? prompt("Add a modifier key") : prompt("Add ⌘, ⌥ or ⌃")
             case .needsCommandOrControl:
-                return String(localized: "Add ⌘ or ⌃", bundle: .module, comment: "Shortcut recorder prompt")
+                return prompt("Add ⌘ or ⌃")
             case nil:
-                return String(localized: "Type a shortcut…", bundle: .module, comment: "Shortcut recorder prompt")
+                return prompt("Type a shortcut…")
             }
         }
         if let combo {
             return KeyboardLayout.displayString(for: combo)
         }
-        return String(localized: "Record Shortcut", bundle: .module, comment: "Shortcut recorder button")
+        return prompt("Record Shortcut")
     }
 
     private var labelColor: Color {
@@ -155,10 +124,10 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
 
     private var helpText: Text {
         if isRefused {
-            return Text("macOS did not accept this shortcut. Another app may already use it.")
+            return Text(verbatim: prompt("macOS did not accept this shortcut. Another app may already use it."))
         }
         if isUsedTwice {
-            return Text("This shortcut is assigned more than once. Only one copy will work.")
+            return Text(verbatim: prompt("This shortcut is assigned more than once. Only one copy will work."))
         }
         return Text(verbatim: "")
     }
@@ -173,57 +142,48 @@ public struct ShortcutRecorder<Coordinator: ShortcutRecording>: View {
         return coordinator.isHotkeyRefused(combo)
     }
 
-    // MARK: - Recording lifecycle
-
     private func start() {
-        coordinator.activeRecorderID = id
+        guard !isRecording else { return }
+        coordinator.beginRecording(id)
         isRecording = true
         problem = nil
-        coordinator.suspendHotkeys()
-        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            handle(event)
-            return nil
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                // onChange 尚未移除旧监听器时，把事件交还给当前录入器。
+                guard isRecording, coordinator.activeRecorderID == id else { return event }
+                if !event.isARepeat { handle(event) }
+                return nil
+            }
         }
-        self.monitor = monitor as Any?
+        if monitor == nil { stop() }
     }
 
     private func stop() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
-        self.monitor = nil
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
         guard isRecording else { return }
         isRecording = false
         problem = nil
-        guard coordinator.activeRecorderID == id else { return }
-        coordinator.activeRecorderID = nil
-        coordinator.restoreHotkeys()
+        coordinator.endRecording(id)
     }
 
     private func handle(_ event: NSEvent) {
-        let modifiers = KeyboardLayout.modifiers(from: event.modifierFlags)
-        if modifiers.isEmpty {
-            switch event.keyCode {
-            case 0x35: // Escape — cancel recording
-                stop()
-                return
-            case 0x33, 0x75: // Delete, Forward Delete — clear shortcut
-                combo = nil
-                coordinator.didRecord(nil)
-                stop()
-                return
-            default:
-                break
-            }
-        }
-        let candidate = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers)
-        if let problem = candidate.problem(osMajorVersion: coordinator.osMajorVersion, minimum: minimum) {
+        let candidate = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: KeyboardLayout.modifiers(from: event.modifierFlags))
+        switch ShortcutInput(candidate, osMajorVersion: coordinator.osMajorVersion, minimum: minimum) {
+        case .cancel:
+            break
+        case .clear:
+            combo = nil
+            coordinator.didRecord(nil)
+        case .reject(let problem):
             self.problem = problem
             NSSound.beep()
             return
+        case .record(let value):
+            combo = value
+            coordinator.didRecord(value)
         }
-        combo = candidate
-        coordinator.didRecord(candidate)
         stop()
     }
 }
+#endif

@@ -4,6 +4,8 @@ Frit 的版本号和发布说明。App 仓库在 `uses:` 里写的 `@` 后面可
 
 ## 未发布
 
+- FritSystem 在 macOS 提供快捷键注册与录入、键盘布局、登录项、通知和权限管理。
+
 - FritCore 快捷键候选：公共模型、ANSI 键名、最低修饰键要求和 macOS 15 的 Option 限制；读取旧 Carbon 位、Meno 紧凑位和带 display 的旧设置。真实设置样本验收尚待确认。
 
 ## 0.7.0（2026-10-16）

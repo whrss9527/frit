@@ -1,18 +1,13 @@
+#if os(macOS)
 import AppKit
 import Carbon.HIToolbox
 import FritCore
 
-/// Resolves key names from the active keyboard layout so shortcuts are
-/// displayed the way the keys are labelled on the user's keyboard.
-///
-/// Layout-independent keys (function keys, arrows, etc.) use the static
-/// names from `KeyCodeNames`. Letter, number and symbol keys are resolved
-/// through the current text input source.
+/// 特殊键沿用固定名称，其余键按当前输入源显示，读取失败时回退到 ANSI 键名。
+@MainActor
 public enum KeyboardLayout {
-    /// The character a key produces on the current keyboard layout.
-    /// Returns `nil` when the layout cannot be queried.
     public static func name(for keyCode: UInt32) -> String? {
-        if KeyCodeNames.isLayoutIndependent(keyCode) {
+        guard !KeyCodeNames.isLayoutIndependent(keyCode), let code = UInt16(exactly: keyCode) else {
             return KeyCodeNames.name(for: keyCode)
         }
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -29,7 +24,7 @@ public enum KeyboardLayout {
         var characters = [UniChar](repeating: 0, count: 4)
         let status = UCKeyTranslate(
             layout,
-            UInt16(keyCode),
+            code,
             UInt16(kUCKeyActionDisplay),
             0,
             UInt32(LMGetKbdType()),
@@ -47,12 +42,10 @@ public enum KeyboardLayout {
         return trimmed.isEmpty ? KeyCodeNames.name(for: keyCode) : trimmed
     }
 
-    /// Full display string for a shortcut: modifier symbols + resolved key name.
     public static func displayString(for combo: KeyCombo) -> String {
         combo.displayString(keyName: name(for: combo.keyCode))
     }
 
-    /// Converts `NSEvent.ModifierFlags` to `KeyModifiers`.
     public static func modifiers(from flags: NSEvent.ModifierFlags) -> KeyModifiers {
         var modifiers: KeyModifiers = []
         if flags.contains(.command) { modifiers.insert(.command) }
@@ -62,3 +55,4 @@ public enum KeyboardLayout {
         return modifiers
     }
 }
+#endif
