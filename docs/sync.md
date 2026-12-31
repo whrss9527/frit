@@ -61,14 +61,14 @@ await engine.start(enabled: store.syncEnabled)
 
 - 首次开启调用 `await engine.enable()`。远端内容不同且非空时展示 `pending`。确认后调用 `await engine.resolve(.useCloud)`、`.useLocal` 或 `.merge`，取消调用 `cancelEnable()`。任一侧在等待时改变，都要重新核对待选内容。
 - 本机改动调用 `localChanged()`，连续修改合并为一次延迟 1 秒的同步。面板打开调用 `panelWillOpen()`，手动刷新调用 `await syncNow()`。目录监听配合 30 秒轮询。App 退出前等 `await engine.flushBeforeQuit()` 返回，若为 false，保留本机改动并提示用户。文件协调可能等待，不能在主线程阻塞等待任务。
-- `disable()` 清除该文档基线并取消尚未提交的操作。已经开始的原子写入无法撤销，旧会话的结果不会更新新会话。重新开启需要再次核对文件。有基线时云端文件缺失会暂停同步，防止自动重建已删除的文件。恢复原文件或确认要用本机副本后关闭再开启。
+- `disable()` 清除该文档基线并取消尚未提交的操作。已经开始的原子写入无法撤销，旧会话的结果不会更新新会话。重新开启需要再次核对文件。恢复已启用的会话时，即使没有历史基线，云端文件缺失也会暂停同步，防止自动重建已删除的文件。恢复原文件或确认要用本机副本后关闭再开启。
 - `try engine.backupData()` 导出当前文档，`try engine.importBackup(data, replace: false)` 按 App 的合并规则导入。传 true 表示替换。若已从其他入口验证过类型，可直接传内容值。编码再解码必须保留整个内容，例如旧 ISO8601 策略只能保留整秒，内容含高精度时间时需要 App 提供无损编码。
 
 ### 位置与基线
 
 测试时把 `PROXI_SYNC_DIR` 设为独立目录的绝对路径。覆盖目录跳过真实容器、云盘和旧目录迁移。只在有相应授权时配置 `containerIdentifier`，容器不可用时不会回退到云盘。没有容器的 macOS App 可用云盘目录。iOS 需提供容器或自选位置。
 
-首次使用云盘时，从旧目录复制时间更新的文档并保留源文件。占位、未解决的版本、损坏或过新的格式都会阻止覆盖。默认按位置和文件名隔离 UserDefaults 基线。若用自定义 `defaultsKeyPrefix` 接续旧设置，需要保证不同文档的前缀唯一、旧基线能按 Content 的普通 JSON 解码。
+仅在用户主动开启云盘同步时，从旧目录复制时间更新的文档并保留源文件。占位、未解决的版本、损坏或过新的格式都会阻止覆盖。默认按位置和文件名隔离 UserDefaults 基线。若用自定义 `defaultsKeyPrefix` 接续旧设置，需要保证不同文档的前缀唯一、旧基线能按 Content 的普通 JSON 解码。
 
 ### 三层冲突处理
 

@@ -24,6 +24,7 @@ struct SyncDecision<C: SyncContent>: Sendable {
     typealias Document = SyncDocument<C>
     let proposed: Document
     let confirmation: (request: SyncChoiceRequired<C>, choice: SyncEngine<C>.Choice)?
+    var allowCreation = false
     let resolveVersions: SyncConfiguration<C>.VersionResolver?
 
     func resolve(base: C?, current: Document?, conflicts: [Document]) throws -> Document {
@@ -47,7 +48,7 @@ struct SyncDecision<C: SyncContent>: Sendable {
         }
         guard let remote else {
             // 提示框所指的云端文件已删除，不能把旧副本自动写回。
-            if base != nil || confirmation != nil { throw CocoaError(.fileReadNoSuchFile) }
+            guard allowCreation, base == nil, confirmation == nil else { throw CocoaError(.fileReadNoSuchFile) }
             return proposed
         }
         let local = proposed.content

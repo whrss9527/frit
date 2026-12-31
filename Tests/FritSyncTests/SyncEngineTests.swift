@@ -436,6 +436,25 @@ extension SyncEngineTests {
         XCTAssertEqual(try f.read().content, List("changed"))
     }
 
+    @MainActor func testRestoredSwitchWithoutBaselineCannotRecreateDeletedFile() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        try f.write(List("cloud"))
+        let engine = f.make()
+        await engine.start(enabled: true)
+        XCTAssertNotNil(engine.pending)
+        try FileManager.default.removeItem(at: f.file)
+        await engine.resolve(.useLocal)
+        await engine.syncNow()
+        let flushed = await engine.flushBeforeQuit()
+        XCTAssertFalse(flushed)
+        let restarted = f.make()
+        await restarted.start(enabled: true)
+        XCTAssertNil(restarted.lastSynced)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.file.path))
+        XCTAssertEqual(f.content, List("local"))
+    }
+
     @MainActor func testIndependentBaselineForEachFileAndOverride() async throws {
         let f = try Fixture()
         defer { f.clean() }

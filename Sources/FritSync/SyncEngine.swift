@@ -206,7 +206,7 @@ public final class SyncEngine<Content: SyncContent> {
                                              unknownDevice: configuration.unknownDevice)
         location = resolved
         if enabled { watchIfNeeded(in: id) }
-        if lastSynced == nil, case .drive(let folder) = resolved {
+        if !enabled, case .drive(let folder) = resolved {
             let root = folder.deletingLastPathComponent()
             let sources = configuration.legacyDriveFolders.map {
                 root.appendingPathComponent($0, isDirectory: true).appendingPathComponent(configuration.fileName)
@@ -249,7 +249,7 @@ public final class SyncEngine<Content: SyncContent> {
                     try Task.checkCancellation()
                     let proposed = Document(updatedAt: Date(), device: self.configuration.deviceName(), content: self.current())
                     let decision = SyncDecision(proposed: proposed, confirmation: choice,
-                                                resolveVersions: self.configuration.resolveVersions)
+                                                allowCreation: !self.enabled, resolveVersions: self.configuration.resolveVersions)
                     choice = nil
                     let saved = try await storage.reconcileVersions(base: self.lastSynced) { base, remote, versions in
                         try decision.resolve(base: base, current: remote, conflicts: versions)

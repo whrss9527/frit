@@ -79,6 +79,15 @@ final class CloudVersionsTests: XCTestCase {
         try bytes.write(to: conflict)
         for payload in [DatedContent(event: fractional), DatedContent(event: seconds, omitted: true)] {
             let lossy = SyncDocument(updatedAt: seconds, device: "test", content: payload)
+            try await MainActor.run {
+                let engine = SyncEngine(configuration: SyncConfiguration<DatedContent>(
+                    driveFolderName: "Test", environmentPrefix: "FRIT_TEST"
+                ), current: { payload }, applyRemote: { _ in XCTFail("备份不得更改本机内容") })
+                do {
+                    _ = try engine.backupData()
+                    XCTFail("不能返回丢字段的备份")
+                } catch CloudFileError.lossyContent {}
+            }
             do {
                 try await file.update(lossy, base: nil) { _, proposed, _ in
                     XCTFail("本机内容不能无损编码时不可进入合并"); return proposed
